@@ -11,7 +11,7 @@ const setAuthCookie = require("../utils/setAuthCookie");
 // STEP 1 — START TWITTER AUTHENTICATION
 // ============================================================
 
-router.get("/twitter", (req, res, next) => {
+router.get("/auth/twitter", (req, res, next) => {
 
     const source = req.query.source || "website";
     const telegramToken = req.query.telegramToken || null;
