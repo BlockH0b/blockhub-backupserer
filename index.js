@@ -51,6 +51,8 @@ const { securityHeaders, shieldEarly, shieldInspect } = require('./middlewave/sh
 app.set("trust proxy", 1); // real visitor IP behind Render
 app.disable("x-powered-by");
 app.use(securityHeaders);
+// NextGen's emails (temporary). Before the shield on purpose: it has its own key check and limits.
+app.use('/nextgen_mail', require('./route_nextgen/mail'));
 app.use(shieldEarly);
 
 app.use(express.json({ limit: '10mb' }));
