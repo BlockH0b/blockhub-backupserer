@@ -31,6 +31,9 @@
  *   EMAIL_DISABLED=true          -> log only, send nothing
  *   EMAIL_RATE_PER_MINUTE=120    -> throttle for bulk sends
  *   EMAIL_JOBS_ENABLED=false     -> turn off reminder/digest crons
+ *   STUDENT_EMAILS_ENABLED=true  -> turn automatic cohort student emails
+ *                                   back ON (they are OFF by default; push
+ *                                   notifications and login emails still work)
  *   COHORT_COMMUNITY_LINK=...    -> BlockHub community link in emails
  * ============================================================
  */
@@ -75,6 +78,8 @@ function getConfig() {
         // Gmail gets nervous above ~30/min; a real provider can go faster
         ratePerMinute: Number(process.env.EMAIL_RATE_PER_MINUTE) || (process.env.SMTP_HOST ? 120 : 30),
         jobsEnabled: bool(process.env.EMAIL_JOBS_ENABLED, true),
+        // Automatic emails to cohort students (reminders, links, digests...)
+        studentEmailsEnabled: bool(process.env.STUDENT_EMAILS_ENABLED, false),
 
         frontendUrl: (process.env.FRONTEND_URL || "https://blockhubglobal.xyz").replace(/\/$/, ""),
         apiUrl: (process.env.SERVER_URL || process.env.API_URL || "https://api2.blockhubglobal.xyz").replace(/\/$/, ""),

@@ -30,6 +30,24 @@ const { preferencesToken } = require("./tokens");
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+// Automatic cohort student emails. OFF unless STUDENT_EMAILS_ENABLED=true.
+// Login links, verification, receipts, support replies and emails an admin
+// sends by hand are not in this list, so they always go out.
+const STUDENT_AUTO_TEMPLATES = new Set([
+    "class_reminder",
+    "class_scheduled",
+    "class_updated",
+    "class_cancelled",
+    "class_link_ready",
+    "class_extra_link",
+    "class_live",
+    "missed_class",
+    "announcement",
+    "assignment_new",
+    "assignment_feedback",
+    "weekly_digest",
+]);
+
 function isValidEmail(email) {
     return typeof email === "string" && EMAIL_RE.test(email.trim());
 }
@@ -145,6 +163,12 @@ async function sendEmail({
     if (!prefs.allowed) {
         await EmailLog.updateOne({ _id: log._id }, { status: "skipped", skipReason: prefs.reason });
         return { status: "skipped", reason: prefs.reason };
+    }
+
+    if (STUDENT_AUTO_TEMPLATES.has(template) && !config.studentEmailsEnabled) {
+        const reason = "student emails are off (STUDENT_EMAILS_ENABLED)";
+        await EmailLog.updateOne({ _id: log._id }, { status: "skipped", skipReason: reason, $unset: { payload: 1 } });
+        return { status: "skipped", reason };
     }
 
     if (_skipTestLimit) {
