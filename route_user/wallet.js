@@ -156,7 +156,6 @@ router.post("/wallet_login", async (req, res) => {
         });
 
         console.log("SETTING COOKIE FOR:", user._id);
-        console.log("AUTH TOKEN:", authToken);
 
         return res.json({
             success: true,

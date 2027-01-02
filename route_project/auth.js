@@ -166,42 +166,10 @@ router.post("/signup", async (req, res) => {
     }
 });
 
-router.post("/login", async (req, res) => {
-    try {
-        const { twitterHandle } = req.body;
-
-        if (!twitterHandle) {
-            return res.status(400).json({ message: "Twitter handle is required" });
-        }
-
-        // Find project by Twitter handle
-        const project = await Project.findOne({ twitterHandle });
-
-        if (!project) {
-            return res.status(404).json({ message: "Project not found" });
-        }
-
-        // Issue JWT token
-        const token = jwt.sign(
-            { id: project._id, role: "project" },
-            process.env.JWT_SECRET,
-            { expiresIn: "7d" } // token expires in 7 days
-        );
-
-        res.json({
-            message: "Project logged in successfully",
-            token,
-            id: project._id,
-            name: project.projectName,
-            handle: project.twitterHandle,
-            img: project.profileImage,
-            compensation: project.compensation,
-            description: project.description,
-        });
-    } catch (err) {
-        console.error("Project login error:", err);
-        res.status(500).json({ message: "Something went wrong" });
-    }
-});
+// SECURITY: this used to log anyone in with just a project's X handle.
+// Projects now sign in with X: GET /project_auth/project/twitter
+router.post("/login", (req, res) =>
+    res.status(410).json({ message: "Please sign in with X to open your project." })
+);
 
 module.exports = router;

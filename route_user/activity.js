@@ -11,6 +11,18 @@ const router = express.Router()
 require('dotenv').config();
 
 
+// The signed-in user: token from the request body or the login cookie
+function requireSelf(req, res, next) {
+    try {
+        const decoded = jwt.verify(String(req.body?.token || req.cookies?.token || ''), process.env.JWT_SECRET);
+        if (!decoded?.id || decoded.role) throw new Error('not a user');
+        req.selfId = String(decoded.id);
+        return next();
+    } catch {
+        return res.status(401).json({ message: 'Please sign in.' });
+    }
+}
+
 router.post('/get_user_id', (req, res) => {
     const { token } = req.body
 
@@ -24,15 +36,10 @@ router.post('/get_user_id', (req, res) => {
     }
 });
 
-router.post('/get_notifications', async(req, res) => {
-    const { userId } = req.body;
-    if (!userId) {
-        return res.status(400).json({ message: 'User ID is required' });
-    }
+router.post('/get_notifications', requireSelf, async(req, res) => {
+    const userId = req.selfId; // only your own
 
     try {
-        console.log('Incoming userId:', userId);
-
         const objectId = new mongoose.Types.ObjectId(userId);
 
         // Only keep allowed notification types
@@ -43,8 +50,6 @@ router.post('/get_notifications', async(req, res) => {
                 type: { $in: allowedTypes }
             })
             .sort({ createdAt: -1 });
-
-        console.log(notifications);
 
         res.status(200).json({ Notifications: notifications });
     } catch (err) {
@@ -356,15 +361,9 @@ router.post('/messages', async(req, res) => {
 
 
 // Get a user conversations
-router.post('/my_conversations', async(req, res) => {
+router.post('/my_conversations', requireSelf, async(req, res) => {
     try {
-        const { token, userId } = req.body;
-
-        if (!token || !userId) {
-            return res.status(400).json({ message: 'Token and User ID are required' });
-        }
-
-        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        const userId = req.selfId; // only your own
 
         let chats = await chat.find({ participants: { $in: [userId] } })
             .populate('participants', 'fullName profileImage avatar')
@@ -397,13 +396,13 @@ router.post('/my_conversations', async(req, res) => {
 });
 
 // Mark all messages in a conversation as read
-router.put('/messages/markAsRead/:conversationId', async(req, res) => {
+router.put('/messages/markAsRead/:conversationId', requireSelf, async(req, res) => {
     try {
         const { conversationId } = req.params;
-        const { userId } = req.body;
+        const userId = req.selfId;
 
-        if (!userId) {
-            return res.status(400).json({ message: 'User ID is required' });
+        if (!(await chat.exists({ _id: conversationId, participants: userId }))) {
+            return res.status(403).json({ message: 'You are not a participant in this chat' });
         }
 
         // Update all messages in the conversation where this user hasn't read them yet

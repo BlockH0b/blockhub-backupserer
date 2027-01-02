@@ -5,6 +5,10 @@ const passport = require("../confiq/passport");
 const jwt = require("jsonwebtoken");
 const user = require("../models/user");
 const setAuthCookie = require("../utils/setAuthCookie");
+const crypto = require("crypto");
+const LoginCode = require("../models/LoginCode");
+const { sendOTP } = require("../utils/nodemailer");
+const requireAdmin = require("../middlewave/adminAuth");
 
 
 // ============================================================
@@ -46,10 +50,6 @@ router.get("/auth/twitter", (req, res, next) => {
         req.session.telegramToken
     );
 
-    console.log(
-        "Cookie:",
-        req.headers.cookie
-    );
 
     console.log(
         "Session:",
@@ -135,10 +135,6 @@ router.get(
             req.sessionID
         );
 
-        console.log(
-            "Cookie:",
-            req.headers.cookie
-        );
 
         console.log(
             "Session:",
@@ -495,7 +491,8 @@ router.get(
 // ============================================================
 // SIGNUP
 // ============================================================
-router.post("/signup", async (req, res) => {
+// SECURITY: admin only - it can create an account with any email
+router.post("/signup", requireAdmin, async (req, res) => {
     try {
         const {
             fullName,
@@ -573,101 +570,113 @@ router.post("/signup", async (req, res) => {
 // LOGIN
 // ============================================================
 
+// Two steps, no password:
+//   POST /auth/login          { email }        -> emails a 6-digit code
+//   POST /auth/login/verify   { email, code }  -> signs the user in
+// (Before, ONE shared password opened every account, admins included.)
+
+const CODE_MINUTES = 10;
+const CODE_MAX_TRIES = 5;
+const CODE_RESEND_SECONDS = 60;
+
+const cleanEmail = (value) => (typeof value === "string" ? value.trim().toLowerCase() : "");
+const hashCode = (email, code) =>
+    crypto.createHmac("sha256", process.env.JWT_SECRET).update(`login:${email}:${code}`).digest("hex");
+
 router.post("/login", async (req, res) => {
+    // Same answer whether or not the account exists
+    const generic = {
+        success: true,
+        message: "If that email has a BlockHub account, a login code is on its way. Check your inbox and spam.",
+    };
+
     try {
-        const {
-            email,
-            password
-        } = req.body;
-
-        const FIXED_PASSWORD =
-            process.env.FIXED_USER_PASSWORD ||
-            "blockhub123";
-
-        // ----------------------------------------------------
-        // VALIDATION
-        // ----------------------------------------------------
-
-        if (!email || !password) {
-            return res.status(400).json({
-                success: false,
-                message: "Email and password are required",
-            });
+        const email = cleanEmail(req.body?.email);
+        if (!email || !email.includes("@")) {
+            return res.status(400).json({ success: false, message: "Please enter your email address." });
         }
 
-        // ----------------------------------------------------
-        // FIND USER
-        // ----------------------------------------------------
+        const account = await user.findOne({ email }).sort({ _id: 1 }).select("_id").lean();
+        if (!account) return res.status(200).json(generic);
 
-        const userInstance = await user.findOne({
-            email: email.trim().toLowerCase(),
-        });
-
-        if (!userInstance) {
-            return res.status(401).json({
-                success: false,
-                message: "Invalid email",
-            });
+        const last = await LoginCode.findOne({ email }).lean();
+        if (last && Date.now() - last.sentAt.getTime() < CODE_RESEND_SECONDS * 1000) {
+            return res.status(200).json(generic); // one was sent a moment ago
         }
 
-        // ----------------------------------------------------
-        // CHECK PASSWORD
-        // ----------------------------------------------------
-
-        if (password !== FIXED_PASSWORD) {
-            return res.status(401).json({
-                success: false,
-                message: "Invalid  password",
-            });
-        }
-
-        // ----------------------------------------------------
-        // GENERATE JWT
-        // Same idea as Twitter authentication
-        // ----------------------------------------------------
-
-        const token = jwt.sign(
+        const code = String(crypto.randomInt(100000, 1000000));
+        const now = new Date();
+        await LoginCode.findOneAndUpdate(
+            { email },
             {
-                id: userInstance._id,
-                admin: userInstance.admin,
+                $set: {
+                    user: account._id,
+                    codeHash: hashCode(email, code),
+                    attempts: 0,
+                    sentAt: now,
+                    expiresAt: new Date(now.getTime() + CODE_MINUTES * 60 * 1000),
+                },
             },
-            process.env.JWT_SECRET,
-            {
-                expiresIn: "30d",
-            }
+            { upsert: true }
         );
+        // Not awaited, so the reply time doesn't show whether the account exists
+        sendOTP(email, code);
 
-        // ----------------------------------------------------
-        // SET BLOCKHUB AUTH COOKIE
-        // ----------------------------------------------------
-
-     // ----------------------------------------------------
-// SET BLOCKHUB AUTH COOKIE
-// ----------------------------------------------------
-
-setAuthCookie(res, token);
-
-// ----------------------------------------------------
-// LOGIN SUCCESS
-// ----------------------------------------------------
-
-return res.status(200).json({
-  success: true,
-  message: "Login successful",
-  user: {
-    id: userInstance._id,
-    email: userInstance.email,
-    admin: userInstance.admin,
-  },
+        return res.status(200).json(generic);
+    } catch (err) {
+        console.error("Login code error:", err?.message);
+        return res.status(500).json({ success: false, message: "Could not send a code. Please try again." });
+    }
 });
 
-    } catch (err) {
-        console.error("Login error:", err);
+router.post("/login/verify", async (req, res) => {
+    const wrong = { success: false, message: "That code is wrong or has expired. Ask for a new one." };
 
-        return res.status(500).json({
-            success: false,
-            message: "Login failed",
+    try {
+        const email = cleanEmail(req.body?.email);
+        const code = String(req.body?.code || "").trim();
+        if (!email || !/^\d{6}$/.test(code)) return res.status(400).json(wrong);
+
+        // Counts the try first, so guesses can't be raced
+        const record = await LoginCode.findOneAndUpdate(
+            { email, expiresAt: { $gt: new Date() }, attempts: { $lt: CODE_MAX_TRIES } },
+            { $inc: { attempts: 1 } },
+            { new: true }
+        );
+        if (!record) return res.status(400).json(wrong);
+
+        const given = Buffer.from(hashCode(email, code));
+        const expected = Buffer.from(record.codeHash);
+        if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
+            return res.status(400).json(wrong);
+        }
+
+        // Works once
+        const used = await LoginCode.findOneAndDelete({ _id: record._id, codeHash: record.codeHash });
+        if (!used) return res.status(400).json(wrong);
+
+        const userInstance = await user.findById(record.user);
+        if (!userInstance) return res.status(400).json(wrong);
+
+        const token = jwt.sign(
+            { id: userInstance._id, admin: userInstance.admin },
+            process.env.JWT_SECRET,
+            { expiresIn: "30d" }
+        );
+        setAuthCookie(res, token);
+
+        return res.status(200).json({
+            success: true,
+            message: "Login successful",
+            user: {
+                id: userInstance._id,
+                email: userInstance.email,
+                admin: userInstance.admin,
+            },
         });
+    } catch (err) {
+        console.error("Login verify error:", err?.message);
+        return res.status(500).json({ success: false, message: "Login failed" });
     }
 });
 

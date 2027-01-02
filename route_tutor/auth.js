@@ -5,6 +5,7 @@ const Tutor = require("../models/Tutor");
 const User = require("../models/user");
 const Course = require("../models/Course");
 const verifyTutorToken = require("../middlewave/verifyTutorToken");
+const auth = require("../middlewave/auth");
 const sanitizeTutor = require("../utils/sanitizeTutor");
 const sanitizeUser = require("../utils/sanitizeUser");
 
@@ -12,19 +13,14 @@ const TUTOR_ACCESS_SECRET = require("../config/secrets").tutorAccessSecret();
 
 // Generate tutor code
 function generateTutorCode() {
-  const random = Math.floor(100000 + Math.random() * 900000);
+  const random = require("crypto").randomInt(100000, 1000000);
   return `TUT${random}`;
 }
 
-router.post("/signup-tutor", async (req, res) => {
+// SECURITY: you can only make YOURSELF a tutor
+router.post("/signup-tutor", auth, async (req, res) => {
   try {
-    const { userId } = req.body;
-
-    if (!userId) {
-      return res.status(400).json({ message: "User ID required" });
-    }
-
-    const user = await User.findById(userId);
+    const user = await User.findById(req.user._id);
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
@@ -57,18 +53,20 @@ router.post("/signup-tutor", async (req, res) => {
   }
 });
 
-router.post("/login-tutor", async (req, res) => {
+// SECURITY: the code only works for the BlockHub account it belongs to.
+// Before, anyone who knew (or guessed) a code got into that tutor's account.
+router.post("/login-tutor", auth, async (req, res) => {
   try {
     const { tutorCode } = req.body;
 
-    if (!tutorCode) {
+    if (!tutorCode || typeof tutorCode !== "string") {
       return res.status(400).json({ message: "Tutor code required" });
     }
 
-    const tutor = await Tutor.findOne({ tutorCode }).populate("user");
+    const tutor = await Tutor.findOne({ tutorCode: tutorCode.trim(), user: req.user._id }).populate("user");
 
-    if (!tutor) {
-      return res.status(404).json({ message: "Invalid tutor code" });
+    if (!tutor || !tutor.user) {
+      return res.status(404).json({ message: "This tutor code doesn't belong to the account you're signed in with." });
     }
 
     // Get all courses created by this tutor

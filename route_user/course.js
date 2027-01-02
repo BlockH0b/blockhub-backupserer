@@ -6,6 +6,7 @@ const path = require('path');
 const Course = require('../models/Course');
 const Enrollment = require('../models/Enrollment');
 const User = require('../models/user');
+const Purchase = require('../models/Purchase');
 const { generateCertificate } = require('../utils/certificate');
 const notify = require('../services/email/notify');
 require('dotenv').config();
@@ -96,6 +97,43 @@ function generateCertificateAsync(enrollmentId) {
 
 const excludedTutorId = "69a9403baad07a476521df9d";
 
+// Never send these to the public: tutorCode is a login code
+const PUBLIC_TUTOR = "-tutorCode -earnings -totalCourseSales";
+
+/** Ids of the courses this visitor has joined (nobody signed in = none) */
+async function joinedCourseIds(req) {
+    try {
+        const token = req.cookies?.token;
+        if (!token) return new Set();
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (!mongoose.Types.ObjectId.isValid(decoded?.id)) return new Set();
+        return new Set((await Enrollment.distinct("course", { user: decoded.id })).map(String));
+    } catch {
+        return new Set();
+    }
+}
+
+/**
+ * Paid course the visitor hasn't joined: show the outline only, not the
+ * lessons themselves. "locked" tells the website to load it again after payment.
+ */
+function forVisitor(course, joined) {
+    const c = course.toObject();
+    if (c.pricing?.type !== "paid" || joined.has(String(c._id))) return c;
+    c.locked = true;
+    c.lessons = (c.lessons || []).map((l) => ({
+        _id: l._id,
+        title: l.title,
+        description: l.description,
+        type: l.type,
+        quizEnabled: l.quizEnabled,
+        content: "",
+        files: [],
+        quiz: [],
+    }));
+    return c;
+}
+
 // Endpoint to get all courses
 router.get('/courses', async (req, res) => {
     try {
@@ -111,6 +149,7 @@ router.get('/courses', async (req, res) => {
 
             .populate({
                 path: 'tutor',
+                select: PUBLIC_TUTOR,
                 populate: {
                     path: 'user',
                     select: 'fullName twitterHandle profileImage bio' // adjust based on your user model
@@ -119,7 +158,8 @@ router.get('/courses', async (req, res) => {
 
         // console.log("ending")
 
-        res.json(courses);
+        const joined = await joinedCourseIds(req);
+        res.json(courses.map((c) => forVisitor(c, joined)));
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
@@ -138,6 +178,7 @@ router.get("/course/:id", async (req, res) => {
             tutor: { $ne: excludedTutorId }
         }).populate({
             path: "tutor",
+            select: PUBLIC_TUTOR,
             populate: {
                 path: "user",
                 select: "fullName twitterHandle profileImage bio"
@@ -153,7 +194,7 @@ router.get("/course/:id", async (req, res) => {
 
         return res.json({
             success: true,
-            data: course
+            data: forVisitor(course, await joinedCourseIds(req))
         });
 
     } catch (err) {
@@ -173,6 +214,7 @@ router.get("/user_courses", verifyUser, async (req, res) => {
                 path: "course",
                 populate: {
                     path: "tutor",
+                    select: PUBLIC_TUTOR,
                     populate: {
                         path: "user",
                         select: "fullName twitterHandle profileImage bio",
@@ -300,6 +342,19 @@ router.post("/enroll", verifyUser, async (req, res) => {
             return res.status(400).json({ message: "Already enrolled" });
         }
 
+        // SECURITY: a paid course needs a confirmed payment
+        if (course.pricing?.type === "paid") {
+            const paid = await Purchase.exists({
+                user: req.user._id,
+                item: course._id,
+                itemType: "courses",
+                paymentStatus: "paid",
+            });
+            if (!paid) {
+                return res.status(402).json({ message: "Please pay for this course to join it." });
+            }
+        }
+
         const enrollment = await Enrollment.create({
             user: req.user.id,
             course: courseId,
@@ -330,69 +385,73 @@ router.post("/enroll", verifyUser, async (req, res) => {
 // PATCH: complete quiz
 
 
+// The server marks the quiz. Points are given once per lesson.
 router.post("/complete-quiz", verifyUser, async (req, res) => {
     try {
-        const { courseId, lessonIndex, score } = req.body;
+        const { courseId, answers } = req.body;
+        const lessonIndex = Number(req.body.lessonIndex);
 
-        if (!courseId || lessonIndex === undefined || score === undefined) {
+        if (!courseId || !Number.isInteger(lessonIndex) || lessonIndex < 0) {
             return res.status(400).json({ message: "Missing fields" });
         }
 
-        const enrollment = await Enrollment.findOne({
-            user: req.user.id,
-            course: courseId
-        });
+        const [enrollment, course] = await Promise.all([
+            Enrollment.findOne({ user: req.user.id, course: courseId }),
+            Course.findById(courseId).select("lessons").lean(),
+        ]);
 
         if (!enrollment) {
             return res.status(404).json({ message: "Enrollment not found" });
         }
 
-        // prevent double reward
-        // if (enrollment.quizCompletedLessons.includes(lessonIndex)) {
-        //     return res.status(400).json({ message: "Quiz already completed" });
-        // }
+        const questions = course?.lessons?.[lessonIndex]?.quiz || [];
+        if (!questions.length) {
+            return res.status(400).json({ message: "This lesson has no quiz" });
+        }
+
+        const given = Array.isArray(answers) ? answers : [];
+        const correct = questions.filter((q, i) => {
+            const right = (q.options || []).find((o) => o.isCorrect);
+            return right && typeof given[i] === "string" && given[i] === right.text;
+        }).length;
 
         const POINTS_PER_QUESTION = 10;
-        const earnedPoints = score * POINTS_PER_QUESTION;
+        let earnedPoints = 0;
 
-        const user = await User.findById(req.user.id);
+        // Only the first try at this lesson's quiz gets points
+        const first = await Enrollment.updateOne(
+            { _id: enrollment._id, quizCompletedLessons: { $ne: lessonIndex } },
+            { $push: { quizCompletedLessons: lessonIndex } }
+        );
+        if (first.modifiedCount === 1) earnedPoints = correct * POINTS_PER_QUESTION;
 
-        if (!user) {
-            return res.status(404).json({ message: "User not found" });
-        }
-
-        // 🪙 update points
-        user.points = (user.points || 0) + earnedPoints;
-        user.total_points = (user.total_points || 0) + earnedPoints;
-        user.academy_points = (user.academy_points || 0) + earnedPoints;
-
-        // 📘 mark quiz completed
-        enrollment.quizCompletedLessons.push(lessonIndex);
-
-        if (!enrollment.completedLessons.includes(lessonIndex)) {
-            enrollment.completedLessons.push(lessonIndex);
-        }
-
-        // 📊 update progress
-        enrollment.progress = Math.round(
-            (enrollment.completedLessons.length / enrollment.totalLessons) * 100
+        const updatedUser = await User.findByIdAndUpdate(
+            req.user.id,
+            { $inc: { points: earnedPoints, total_points: earnedPoints, academy_points: earnedPoints } },
+            { new: true }
         );
 
-        if (enrollment.progress >= 100) {
-            enrollment.completed = true;
-            enrollment.completedAt = new Date();
+        // progress
+        const done = await Enrollment.findOneAndUpdate(
+            { _id: enrollment._id },
+            { $addToSet: { completedLessons: lessonIndex }, $set: { lastAccessedAt: new Date() } },
+            { new: true }
+        );
+        const total = done.totalLessons || course.lessons.length || 1;
+        done.progress = Math.min(100, Math.round((done.completedLessons.length / total) * 100));
+        if (done.progress >= 100 && !done.completed) {
+            done.completed = true;
+            done.completedAt = new Date();
         }
-
-        enrollment.lastAccessedAt = new Date();
-
-        await enrollment.save();
-        await user.save();
+        await done.save();
 
         return res.json({
             success: true,
+            correct,
+            total: questions.length,
             earnedPoints,
-            newUserPoints: user.points,
-            progress: enrollment.progress
+            newUserPoints: updatedUser?.points,
+            progress: done.progress
         });
 
     } catch (err) {

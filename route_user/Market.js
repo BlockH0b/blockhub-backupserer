@@ -11,6 +11,18 @@ require('dotenv').config();
 const Seller = require('../models/Seller');
 
 
+const PUBLIC_SELLER = "-sellerCode -earnings -pendingEarnings -withdrawnEarnings";
+
+// Paid files: show the name and size, not the download link
+// (buyers get the link from /user_purchase/my-purchases)
+function forPublic(product) {
+    const p = product.toObject();
+    if (p.pricing?.type === "paid") {
+        p.files = (p.files || []).map(({ name, size, type }) => ({ name, size, type }));
+    }
+    return p;
+}
+
 // Endpoint to get all courses
 // PUBLIC: Get all published products
 router.get("/products", async (req, res) => {
@@ -21,6 +33,7 @@ router.get("/products", async (req, res) => {
         })
             .populate({
                 path: "seller",
+                select: PUBLIC_SELLER,
                 populate: {
                     path: "user",
                     select: "fullName twitterHandle profileImage bio",
@@ -30,7 +43,7 @@ router.get("/products", async (req, res) => {
 
         return res.json({
             success: true,
-            data: products,
+            data: products.map(forPublic),
         });
 
     } catch (error) {
@@ -53,6 +66,7 @@ router.get("/product/:slug", async (req, res) => {
             visibility: "public",
         }).populate({
             path: "seller",
+            select: PUBLIC_SELLER,
             populate: {
                 path: "user",
                 select: "fullName twitterHandle profileImage bio",
@@ -68,7 +82,7 @@ router.get("/product/:slug", async (req, res) => {
 
         return res.json({
             success: true,
-            data: product,
+            data: forPublic(product),
         });
 
     } catch (error) {
@@ -83,6 +97,7 @@ router.get("/product/:slug", async (req, res) => {
 router.get("/sellers", async (req, res) => {
     try {
         const sellers = await Seller.find()
+            .select(PUBLIC_SELLER)
             .populate({
                 path: "user",
                 select:

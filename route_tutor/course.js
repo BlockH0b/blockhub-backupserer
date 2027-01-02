@@ -252,6 +252,9 @@ router.post("/duplicate_course", verifyTutorToken, async (req, res) => {
     const course = await Course.findById(courseId);
 
     if (!course) return res.status(404).json({ success: false });
+    if (String(course.tutor) !== String(tutor._id)) {
+        return res.status(403).json({ success: false, message: 'Not allowed to copy this course' });
+    }
 
     const duplicatedCourse = new Course({
         ...course.toObject(),

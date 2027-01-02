@@ -12,7 +12,6 @@ passport.use(
       includeEmail: true,
     },
     async (token, tokenSecret, profile, done) => {
-      console.log("Raw Twitter profile:", profile);
 
       try {
         const { id, displayName, username, photos, emails, _json } = profile;

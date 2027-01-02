@@ -16,6 +16,7 @@ const auth = require('../middlewave/auth');
 const Product = require('../models/Product');
 const Seller = require('../models/Seller');
 const Tutor = require('../models/Tutor');
+const { getKitProduct } = require('../config/kitProducts');
 
 // Create new payment
 const router = express.Router();
@@ -76,16 +77,20 @@ router.get("/use_token/:token", async (req, res) => {
 
 router.post('/create_payment', async (req, res) => {
     try {
-        let { name, email, is_call_payment, username, product_id, product_title, product_price } = req.body;
+        let { name, email, username, product_id } = req.body;
 
-        product_price = Number(product_price);
-        if (!Number.isFinite(product_price) || product_price <= 0) {
-            return res.status(400).json({ message: 'Invalid price.' });
-        }
-
-        if (!name || !email || is_call_payment === undefined || !username || !product_id || !product_title || !product_price) {
+        if (![name, email, username, product_id].every((v) => typeof v === 'string' && v.trim())) {
             return res.status(400).json({ message: 'All fields are required.' });
         }
+
+        // SECURITY: price, title and type come from our own list, not the browser
+        const product = getKitProduct(product_id);
+        if (!product) {
+            return res.status(400).json({ message: 'This product is not available.' });
+        }
+        const product_price = product.price;
+        const product_title = product.title;
+        const is_call_payment = product.isCall;
 
         // ✅ Lowercase and trim the username
         username = username.toLowerCase().trim();
@@ -159,7 +164,12 @@ router.post('/mark_as_paid', async (req, res) => {
             return res.status(400).json({ message: 'Could not confirm this payment with Paystack.' });
         }
 
-        const expectedKobo = Math.round(Number(existing.product_price) * 100);
+        // Today's list price, not the price saved on the order (old orders took it from the browser)
+        const product = getKitProduct(existing.product_id);
+        if (!product) {
+            return res.status(400).json({ message: 'This product is no longer available. Contact support with your payment reference.' });
+        }
+        const expectedKobo = Math.round(product.price * 100);
         const paidEmail = String(tx?.customer?.email || '').toLowerCase();
         if (
             !tx ||
@@ -509,10 +519,24 @@ router.get("/course_payment_verify", auth, async (req, res) => {
 
         }
 
+        // The full price, in Naira
+        if (
+            String(payment.currency || "").toUpperCase() !== "NGN" ||
+            Number(payment.amount) < Math.round(Number(purchase.amount) * 100)
+        ) {
+            return res.status(400).json({ success: false, message: "Payment amount doesn't match." });
+        }
+
+        // Only ONE request can turn this into "paid", so the seller is never credited twice
+        const claimed = await Purchase.findOneAndUpdate(
+            { _id: purchase._id, paymentStatus: { $ne: "paid" } },
+            { $set: { paymentStatus: "paid", transactionHash: payment.reference } }
+        );
+        if (!claimed) {
+            return res.json({ success: true, alreadyVerified: true });
+        }
         purchase.paymentStatus = "paid";
         purchase.transactionHash = payment.reference;
-
-        await purchase.save();
 
          const updatedUser = await user.findByIdAndUpdate(
             purchase.user,
@@ -1013,10 +1037,24 @@ router.get("/product_payment_verify", auth, async (req, res) => {
 
         }
 
+        // The full price, in Naira
+        if (
+            String(payment.currency || "").toUpperCase() !== "NGN" ||
+            Number(payment.amount) < Math.round(Number(purchase.amount) * 100)
+        ) {
+            return res.status(400).json({ success: false, message: "Payment amount doesn't match." });
+        }
+
+        // Only ONE request can turn this into "paid", so the seller is never credited twice
+        const claimed = await Purchase.findOneAndUpdate(
+            { _id: purchase._id, paymentStatus: { $ne: "paid" } },
+            { $set: { paymentStatus: "paid", transactionHash: payment.reference } }
+        );
+        if (!claimed) {
+            return res.json({ success: true, alreadyVerified: true, purchase });
+        }
         purchase.paymentStatus = "paid";
         purchase.transactionHash = payment.reference;
-
-        await purchase.save();
 
         await Product.findByIdAndUpdate(
             purchase.item,

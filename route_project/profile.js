@@ -16,6 +16,12 @@ const verifyToken = (req, res, next) => {
   });
 };
 
+// Only the project itself, or the BlockHub user who owns it
+const ownsProject = (decoded, project) =>
+  decoded?.role === 'project'
+    ? String(decoded.id) === String(project._id)
+    : !decoded?.role && !!decoded?.id && !!project.owner && String(decoded.id) === String(project.owner);
+
 // UPDATE project by ID
 route.put('/projects/:id', verifyToken, async (req, res) => {
   const { id } = req.params;
@@ -24,6 +30,7 @@ route.put('/projects/:id', verifyToken, async (req, res) => {
   try {
     const project = await Project.findById(id);
     if (!project) return res.status(404).json({ message: 'Project not found' });
+    if (!ownsProject(req.user, project)) return res.status(403).json({ message: 'This is not your project.' });
 
     // Update fields
     project.projectName = projectName || project.projectName;
@@ -48,6 +55,7 @@ route.get('/projects/restore/:id', verifyToken, async (req, res) => {
   try {
     const project = await Project.findById(id);
     if (!project) return res.status(404).json({ message: 'Project not found' });
+    if (!ownsProject(req.user, project)) return res.status(403).json({ message: 'This is not your project.' });
 
     res.status(200).json({ message: 'Project restored', project });
   } catch (err) {

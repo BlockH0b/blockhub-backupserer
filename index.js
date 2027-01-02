@@ -61,6 +61,8 @@ app.use(shieldInspect);
 
 app.use(cors({ origin: allowedOrigins, credentials: true }));
 app.use(cookieParser());
+// Other websites can't act with a logged-in user's cookies
+app.use(require('./middlewave/originGuard'));
 
 
 // VERY IMPORTANT FOR RENDER
@@ -152,6 +154,10 @@ if (telegramEnabled) {
 // ===============================
 // Serve static uploads (if needed)
 // ===============================
+// Pictures only: contracts and other documents in this folder must not be public
+app.use('/uploads', (req, res, next) =>
+    /\.(png|jpe?g|gif|webp)$/i.test(req.path) ? next() : res.status(404).end()
+);
 app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
 // ===============================
@@ -162,6 +168,7 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // ---- Brute-force / spam protection on login, OTP and sign-up routes ----
 const rateLimit = require('./middlewave/rateLimit');
 const loginLimit = rateLimit({ max: 10, windowMinutes: 15 });
+app.use('/auth/login', rateLimit({ max: 20, windowMinutes: 15 })); // email code: send + verify
 app.use('/admin_auth/login', loginLimit);
 app.use('/admin_auth/verify-otp', rateLimit({ max: 5, windowMinutes: 15 }));
 app.use('/admin_auth/signup', rateLimit({ max: 5, windowMinutes: 60 }));

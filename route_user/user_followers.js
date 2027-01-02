@@ -13,7 +13,8 @@ const twitterClient = new TwitterApi({
 
 router.get('/followers/:id', async(req, res) => {
     try {
-        const userAccessToken = "YmRaNzN5MlE4Z0cxdTg5TlZSVlJGLXhOd3pvc3luRzdXa3ZyQXN5c2FSeDMwOjE3NTUxNTEyNzIxOTg6MTowOmF0OjE"
+        const userAccessToken = process.env.TWITTER_FOLLOWERS_TOKEN; // was written in the code
+        if (!userAccessToken) return res.status(503).json({ error: 'Followers are not available.' });
         const userId = req.params.id;
 
         // Create a read-only client using your app's bearer token

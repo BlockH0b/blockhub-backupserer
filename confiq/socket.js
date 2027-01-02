@@ -2,6 +2,27 @@ const { Server } = require('socket.io');
 const Chat = require('../models/chat');
 const message = require('../models/message');
 const { allowedOrigins } = require('./origins');
+const jwt = require('jsonwebtoken');
+const mongoose = require('mongoose');
+
+/** The signed-in user behind this socket, from the login cookie (or null) */
+function userIdOf(socket) {
+    try {
+        const cookies = String(socket.handshake.headers.cookie || '');
+        const match = cookies.match(/(?:^|;\s*)token=([^;]+)/);
+        if (!match) return null;
+        const decoded = jwt.verify(decodeURIComponent(match[1]), process.env.JWT_SECRET);
+        return decoded?.id && !decoded.role ? String(decoded.id) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** Private chats: only the people in the chat can read or write */
+async function isInChat(chatId, userId) {
+    if (!userId || typeof chatId !== 'string' || !mongoose.Types.ObjectId.isValid(chatId)) return false;
+    return Boolean(await Chat.exists({ _id: chatId, participants: userId }));
+}
 
 let io;
 
@@ -19,15 +40,22 @@ module.exports = {
             console.log('User connected:', socket.id);
 
             // Join chat room
-            socket.on('joinChat', (chatId) => {
-                socket.join(chatId);
-                console.log(`User ${socket.id} joined chat ${chatId}`);
+            const signedInUser = userIdOf(socket);
+
+            socket.on('joinChat', async (chatId) => {
+                try {
+                    if (await isInChat(chatId, signedInUser)) socket.join(chatId);
+                } catch (err) {
+                    console.error('joinChat error:', err.message);
+                }
             });
 
             socket.on('sendMessage', async (data) => {
                 try {
-                    const { chatId, sender, content, file } = data;
-                    if (!chatId || !sender || (!content && !file)) return;
+                    const { chatId, content, file } = data || {};
+                    if (!chatId || (!content && !file)) return;
+                    if (!(await isInChat(chatId, signedInUser))) return;
+                    const sender = signedInUser; // never trust a sender from the browser
 
                     // Make sure sender is only userId string
                     const newMessage = await message.create({
